@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{% block title %}SOC Engine{% endblock %} — AI-Augmented SOC</title>
+<meta name="description" content="AI-Augmented Security Operations Center Automation Platform">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+</head>
+<body>
+<div class="app-layout">
+  <!-- Sidebar -->
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-logo">
+      <div class="logo-icon">🛡️</div>
+      <div>
+        <span>SOC Engine</span>
+        <div class="version">v1.0 — AI-Augmented</div>
+      </div>
+    </div>
+
+    <nav class="sidebar-nav">
+      <div class="nav-section-label">Operations</div>
+      <a href="{{ url_for('views.dashboard') }}" class="nav-link {% if request.endpoint == 'views.dashboard' %}active{% endif %}">
+        <span class="icon">📊</span> Dashboard
+      </a>
+      <a href="{{ url_for('views.alerts') }}" class="nav-link {% if request.endpoint == 'views.alerts' %}active{% endif %}">
+        <span class="icon">🔔</span> Alerts
+        <span class="nav-badge" id="open-alert-count">—</span>
+      </a>
+      <a href="{{ url_for('views.incidents') }}" class="nav-link {% if request.endpoint == 'views.incidents' %}active{% endif %}">
+        <span class="icon">🚨</span> Incidents
+      </a>
+
+      <div class="nav-section-label" style="margin-top:0.8rem">Intelligence</div>
+      <a href="{{ url_for('views.intel') }}" class="nav-link {% if request.endpoint == 'views.intel' %}active{% endif %}">
+        <span class="icon">🌐</span> Threat Intel
+      </a>
+      <a href="{{ url_for('views.scanner') }}" class="nav-link {% if request.endpoint == 'views.scanner' %}active{% endif %}">
+        <span class="icon">🔍</span> Vuln Scanner
+      </a>
+
+      <div class="nav-section-label" style="margin-top:0.8rem">System</div>
+      <a href="{{ url_for('auth.logout') }}" class="nav-link">
+        <span class="icon">🚪</span> Logout
+      </a>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="sidebar-user">
+        <div class="user-avatar">{{ user.username[0].upper() }}</div>
+        <div>
+          <div style="color:var(--text-primary);font-weight:600">{{ user.username }}</div>
+          <div style="color:var(--text-muted);font-size:0.65rem">{{ user.role.title() }}</div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main -->
+  <div class="main-content">
+    <div class="top-bar">
+      <div class="top-bar-left">
+        <div>
+          <div class="page-title">{% block page_title %}Dashboard{% endblock %}</div>
+          <div class="breadcrumb">SOC Engine / {% block breadcrumb %}Overview{% endblock %}</div>
+        </div>
+      </div>
+      <div class="top-bar-right">
+        <div class="live-indicator">
+          <div class="pulse-dot"></div> LIVE FEED
+        </div>
+        <span style="color:var(--text-muted);font-size:0.75rem" id="clock"></span>
+      </div>
+    </div>
+
+    <main class="page-content">
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</div>
+
+<!-- Toast container -->
+<div class="toast-container" id="toastContainer"></div>
+
+<script>
+// Clock
+function updateClock() {
+  document.getElementById('clock').textContent = new Date().toUTCString().slice(0,-3) + 'UTC';
+}
+setInterval(updateClock, 1000); updateClock();
+
+// Toast
+function showToast(msg, type='success') {
+  const c = document.getElementById('toastContainer');
+  const t = document.createElement('div');
+  t.className = `toast ${type}`;
+  t.textContent = msg;
+  c.appendChild(t);
+  setTimeout(() => t.remove(), 4000);
+}
+
+// Socket.IO — global
+const socket = io();
+socket.on('connect', () => console.log('Socket connected'));
+socket.on('new_alert', (data) => {
+  showToast(`New alert: ${data.category || 'unknown'} — ${data.severity || ''}`, 'error');
+  updateBadge();
+});
+socket.on('new_incident', (data) => {
+  showToast(`Incident created: ${data.title}`, 'error');
+});
+
+// Update open alert badge
+function updateBadge() {
+  fetch('/api/alerts/stats').then(r => r.json()).then(d => {
+    const el = document.getElementById('open-alert-count');
+    if (el) el.textContent = d.open || 0;
+  }).catch(() => {});
+}
+updateBadge();
+setInterval(updateBadge, 30000);
+</script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

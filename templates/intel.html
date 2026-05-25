@@ -1,0 +1,152 @@
+{% extends "base.html" %}
+{% block title %}Threat Intel{% endblock %}
+{% block page_title %}Threat Intelligence{% endblock %}
+{% block breadcrumb %}Intel{% endblock %}
+
+{% block content %}
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem;margin-bottom:1rem">
+  <!-- IOC Lookup -->
+  <div class="card">
+    <div class="card-header"><span class="card-title">🔍 IOC Lookup</span></div>
+    <div class="form-group">
+      <label class="form-label">IOC Value (IP / Domain / Hash)</label>
+      <input class="form-control" id="iocInput" placeholder="e.g. 45.33.32.156 or domain.com" onkeydown="if(event.key==='Enter')lookupIoc()">
+    </div>
+    <div class="form-group">
+      <label class="form-label">Type</label>
+      <select class="form-control" id="iocType">
+        <option value="ip">IP Address</option>
+        <option value="domain">Domain</option>
+        <option value="hash">File Hash</option>
+      </select>
+    </div>
+    <button class="btn btn-primary" onclick="lookupIoc()" id="lookupBtn">🔍 Enrich IOC</button>
+
+    <div id="lookupResult" style="margin-top:1rem"></div>
+  </div>
+
+  <!-- OTX Feed -->
+  <div class="card">
+    <div class="card-header">
+      <span class="card-title">📡 OTX Threat Pulses</span>
+      <button class="btn btn-ghost btn-sm" onclick="loadPulses()">↻</button>
+    </div>
+    <div id="pulseFeed" style="display:flex;flex-direction:column;gap:0.5rem;max-height:340px;overflow-y:auto">
+      <div style="color:var(--text-muted);text-align:center;padding:1rem">Loading pulses...</div>
+    </div>
+  </div>
+</div>
+
+<!-- IOC Database -->
+<div class="card">
+  <div class="card-header">
+    <span class="card-title">🗄️ IOC Database</span>
+    <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.78rem;color:var(--text-secondary);cursor:pointer">
+      <input type="checkbox" id="maliciousOnly" onchange="loadIocs()"> Malicious only
+    </label>
+  </div>
+  <div class="table-wrapper">
+    <table>
+      <thead>
+        <tr><th>IOC Value</th><th>Type</th><th>Score</th><th>AbuseIPDB</th><th>VT Detections</th><th>OTX Pulses</th><th>Country</th><th>Malicious</th><th>Last Seen</th></tr>
+      </thead>
+      <tbody id="iocBody">
+        <tr><td colspan="9" style="text-align:center;padding:2rem;color:var(--text-muted)">Loading...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+async function lookupIoc() {
+  const ioc = document.getElementById('iocInput').value.trim();
+  const type = document.getElementById('iocType').value;
+  if (!ioc) return showToast('Enter an IOC value', 'error');
+
+  const btn = document.getElementById('lookupBtn');
+  btn.textContent = '⏳ Enriching...'; btn.disabled = true;
+
+  const data = await fetch('/api/intel/lookup', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ ioc_value: ioc, ioc_type: type })
+  }).then(r => r.json());
+
+  btn.textContent = '🔍 Enrich IOC'; btn.disabled = false;
+
+  const i = data.intel || {};
+  const raw = data.raw || {};
+  const scoreColor = i.composite_score >= 80 ? '#ef4444' : i.composite_score >= 50 ? '#f59e0b' : '#10b981';
+
+  document.getElementById('lookupResult').innerHTML = `
+    <div style="background:rgba(0,0,0,0.3);border:1px solid var(--border-glow);border-radius:10px;padding:1rem">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.8rem">
+        <code style="font-size:1rem">${i.ioc_value}</code>
+        <div style="font-size:1.4rem;font-weight:700;color:${scoreColor}">${i.composite_score}/100</div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:0.6rem;margin-bottom:0.8rem">
+        <div style="background:rgba(0,0,0,0.2);border-radius:6px;padding:0.6rem;text-align:center">
+          <div style="font-size:0.65rem;color:var(--text-muted)">AbuseIPDB</div>
+          <div style="font-size:1.2rem;font-weight:700;color:${i.abuse_score>50?'#ef4444':'#10b981'}">${i.abuse_score}%</div>
+        </div>
+        <div style="background:rgba(0,0,0,0.2);border-radius:6px;padding:0.6rem;text-align:center">
+          <div style="font-size:0.65rem;color:var(--text-muted)">VirusTotal</div>
+          <div style="font-size:1.2rem;font-weight:700;color:${i.vt_detections>5?'#ef4444':'#10b981'}">${i.vt_detections}/${i.vt_total}</div>
+        </div>
+        <div style="background:rgba(0,0,0,0.2);border-radius:6px;padding:0.6rem;text-align:center">
+          <div style="font-size:0.65rem;color:var(--text-muted)">OTX Pulses</div>
+          <div style="font-size:1.2rem;font-weight:700;color:${i.otx_pulses>5?'#ef4444':'#10b981'}">${i.otx_pulses}</div>
+        </div>
+      </div>
+      <div style="font-size:0.78rem;color:var(--text-secondary)">
+        ${i.country ? `🌍 ${i.country}` : ''} ${i.isp ? `| ${i.isp}` : ''}
+        ${i.is_malicious ? '<span style="color:#ef4444;margin-left:0.5rem">⚠️ MALICIOUS</span>' : '<span style="color:#10b981;margin-left:0.5rem">✅ Clean</span>'}
+      </div>
+      ${(i.malware_families||[]).length ? `<div style="margin-top:0.5rem">${i.malware_families.map(f=>`<span class="tag">${f}</span>`).join('')}</div>` : ''}
+    </div>`;
+
+  loadIocs();
+}
+
+async function loadPulses() {
+  const data = await fetch('/api/intel/feed').then(r => r.json());
+  const feed = document.getElementById('pulseFeed');
+  feed.innerHTML = (data.pulses || []).map(p => `
+    <div style="background:rgba(0,0,0,0.2);border:1px solid var(--border);border-radius:8px;padding:0.7rem">
+      <div style="font-weight:600;font-size:0.82rem;margin-bottom:0.3rem">${p.name}</div>
+      <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap">
+        ${(p.tags||[]).slice(0,4).map(t=>`<span class="tag">${t}</span>`).join('')}
+        <span style="margin-left:auto;font-size:0.7rem;color:var(--text-muted)">${p.ioc_count} IOCs</span>
+      </div>
+    </div>`).join('') || '<div style="color:var(--text-muted);text-align:center">No pulses</div>';
+}
+
+async function loadIocs() {
+  const malOnly = document.getElementById('maliciousOnly').checked;
+  const params = new URLSearchParams({ per_page: 50 });
+  if (malOnly) params.set('malicious_only', 'true');
+  const data = await fetch(`/api/intel/iocs?${params}`).then(r => r.json());
+  const tbody = document.getElementById('iocBody');
+  if (!data.iocs.length) {
+    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;padding:2rem;color:var(--text-muted)">No IOCs in database</td></tr>';
+    return;
+  }
+  tbody.innerHTML = data.iocs.map(i => `
+    <tr>
+      <td class="mono">${i.ioc_value}</td>
+      <td><span class="tag">${i.ioc_type}</span></td>
+      <td><span style="color:${i.composite_score>=80?'#ef4444':i.composite_score>=50?'#f59e0b':'#10b981'};font-weight:700">${i.composite_score}</span></td>
+      <td>${i.abuse_score}%</td>
+      <td>${i.vt_ratio}</td>
+      <td>${i.otx_pulses}</td>
+      <td>${i.country || '—'}</td>
+      <td>${i.is_malicious ? '⚠️ Yes' : '✅ No'}</td>
+      <td class="mono" style="font-size:0.7rem;color:var(--text-muted)">${i.last_seen ? new Date(i.last_seen).toLocaleDateString() : '—'}</td>
+    </tr>`).join('');
+}
+
+loadPulses();
+loadIocs();
+</script>
+{% endblock %}

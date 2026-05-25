@@ -1,0 +1,149 @@
+{% extends "base.html" %}
+{% block title %}Incidents{% endblock %}
+{% block page_title %}Incident Management{% endblock %}
+{% block breadcrumb %}Incidents{% endblock %}
+
+{% block content %}
+<div class="filters-bar">
+  <select class="filter-select" id="filterStatus" onchange="loadIncidents()">
+    <option value="">All Statuses</option>
+    <option>open</option><option>investigating</option><option>contained</option><option>closed</option>
+  </select>
+  <button class="btn btn-ghost btn-sm" onclick="loadIncidents()">↻ Refresh</button>
+  <span style="margin-left:auto;font-size:0.75rem;color:var(--text-muted)" id="incCount"></span>
+</div>
+
+<div class="card">
+  <div class="table-wrapper">
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th><th>Title</th><th>Severity</th><th>Category</th>
+          <th>Alerts</th><th>Status</th><th>Assigned</th><th>Created</th><th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="incBody">
+        <tr><td colspan="9" style="text-align:center;padding:2rem;color:var(--text-muted)">Loading...</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div style="display:flex;align-items:center;justify-content:space-between;margin-top:1rem;padding-top:0.8rem;border-top:1px solid var(--border)">
+    <button class="btn btn-ghost btn-sm" id="prevBtn" onclick="changePage(-1)">← Prev</button>
+    <span id="pageInfo" style="color:var(--text-muted);font-size:0.78rem"></span>
+    <button class="btn btn-ghost btn-sm" id="nextBtn" onclick="changePage(1)">Next →</button>
+  </div>
+</div>
+
+<!-- Incident Detail Modal -->
+<div class="modal-overlay" id="incModal">
+  <div class="modal" style="max-width:800px">
+    <div class="modal-header">
+      <span class="modal-title" id="incModalTitle">Incident Detail</span>
+      <button class="modal-close" onclick="closeModal('incModal')">✕</button>
+    </div>
+    <div id="incModalBody"></div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let currentPage = 1;
+
+async function loadIncidents() {
+  const status = document.getElementById('filterStatus').value;
+  const params = new URLSearchParams({ page: currentPage, per_page: 20 });
+  if (status) params.set('status', status);
+
+  const data = await fetch(`/api/incidents?${params}`).then(r => r.json());
+  document.getElementById('incCount').textContent = `${data.total} total`;
+  const tbody = document.getElementById('incBody');
+
+  if (!data.incidents.length) {
+    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;padding:2rem;color:var(--text-muted)">No incidents found</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = data.incidents.map(i => `
+    <tr>
+      <td class="mono" style="color:var(--text-muted)">INC-${String(i.id).padStart(4,'0')}</td>
+      <td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${i.title}">${i.title}</td>
+      <td><span class="badge badge-${i.severity}">${i.severity}</span></td>
+      <td><span class="tag">${i.category || 'unknown'}</span></td>
+      <td style="text-align:center">${i.alert_count}</td>
+      <td><span class="status-${i.status}">${i.status}</span></td>
+      <td style="color:var(--text-muted)">${i.assigned_to || '—'}</td>
+      <td class="mono" style="font-size:0.7rem;color:var(--text-muted)">${new Date(i.created_at).toLocaleString()}</td>
+      <td>
+        <div style="display:flex;gap:0.3rem">
+          <button class="btn btn-ghost btn-sm" onclick="showIncident(${i.id})">👁</button>
+          <button class="btn btn-primary btn-sm" onclick="openReport(${i.id})">📄</button>
+          ${i.status !== 'closed' ? `<button class="btn btn-ghost btn-sm" onclick="closeInc(${i.id})">✕</button>` : ''}
+        </div>
+      </td>
+    </tr>`).join('');
+
+  document.getElementById('pageInfo').textContent = `Page ${data.page} of ${data.pages}`;
+  document.getElementById('prevBtn').disabled = data.page <= 1;
+  document.getElementById('nextBtn').disabled = data.page >= data.pages;
+}
+
+function changePage(dir) { currentPage = Math.max(1, currentPage + dir); loadIncidents(); }
+
+async function showIncident(id) {
+  const data = await fetch(`/api/incidents/${id}`).then(r => r.json());
+  const inc = data.incident;
+  const alerts = data.alerts || [];
+
+  document.getElementById('incModalTitle').textContent = `INC-${String(id).padStart(4,'0')} — ${inc.title}`;
+  document.getElementById('incModalBody').innerHTML = `
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:0.8rem;margin-bottom:1rem">
+      <div><span style="color:var(--text-muted);font-size:0.72rem">SEVERITY</span><br><span class="badge badge-${inc.severity}">${inc.severity} (${inc.severity_score})</span></div>
+      <div><span style="color:var(--text-muted);font-size:0.72rem">STATUS</span><br><span class="status-${inc.status}">${inc.status}</span></div>
+      <div><span style="color:var(--text-muted);font-size:0.72rem">ALERT COUNT</span><br>${inc.alert_count}</div>
+      <div><span style="color:var(--text-muted);font-size:0.72rem">CATEGORY</span><br><span class="tag">${inc.category || '—'}</span></div>
+      <div><span style="color:var(--text-muted);font-size:0.72rem">AUTO-GENERATED</span><br>${inc.auto_generated ? '✅ Yes' : '❌ No'}</div>
+      <div><span style="color:var(--text-muted);font-size:0.72rem">CREATED</span><br><span class="mono" style="font-size:0.72rem">${new Date(inc.created_at).toLocaleString()}</span></div>
+    </div>
+    ${inc.description ? `<div style="margin-bottom:0.8rem;padding:0.8rem;background:rgba(0,0,0,0.2);border-radius:8px;font-size:0.82rem">${inc.description}</div>` : ''}
+    <div style="margin-bottom:0.8rem">
+      <div style="color:var(--text-muted);font-size:0.72rem;margin-bottom:0.4rem">CORRELATED ALERTS (${alerts.length})</div>
+      <div style="max-height:200px;overflow-y:auto">
+        ${alerts.map(a => `<div class="feed-item" style="margin-bottom:4px">
+          <span class="badge badge-${a.severity}">${a.severity}</span>
+          <div class="feed-text">${a.raw_text.slice(0,120)}</div>
+          <span class="feed-time">${new Date(a.timestamp).toLocaleTimeString()}</span>
+        </div>`).join('') || '<div style="color:var(--text-muted);font-size:0.8rem">No alerts linked</div>'}
+      </div>
+    </div>
+    <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+      <button class="btn btn-primary btn-sm" onclick="openReport(${id})">📄 View Report</button>
+      <button class="btn btn-ghost btn-sm" onclick="regenReport(${id})">🔄 Regen Report</button>
+      ${inc.status !== 'closed' ? `<button class="btn btn-danger btn-sm" onclick="closeInc(${id})">Close Incident</button>` : ''}
+    </div>`;
+
+  document.getElementById('incModal').classList.add('open');
+}
+
+function openReport(id) { window.open(`/api/incidents/${id}/report`, '_blank'); }
+
+async function regenReport(id) {
+  await fetch(`/api/incidents/${id}/regenerate-report`, { method: 'POST' });
+  showToast('Report regenerated');
+}
+
+async function closeInc(id) {
+  await fetch(`/api/incidents/${id}/close`, { method: 'POST' });
+  showToast('Incident closed');
+  closeModal('incModal');
+  loadIncidents();
+}
+
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+document.getElementById('incModal').addEventListener('click', e => { if (e.target === e.currentTarget) closeModal('incModal'); });
+
+socket.on('new_incident', () => loadIncidents());
+
+loadIncidents();
+</script>
+{% endblock %}

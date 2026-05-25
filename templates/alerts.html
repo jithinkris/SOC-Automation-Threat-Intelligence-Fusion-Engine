@@ -1,0 +1,180 @@
+{% extends "base.html" %}
+{% block title %}Alerts{% endblock %}
+{% block page_title %}Alert Triage{% endblock %}
+{% block breadcrumb %}Alerts{% endblock %}
+
+{% block content %}
+<div class="filters-bar">
+  <input class="search-input" id="searchInput" placeholder="🔍 Search alerts..." oninput="loadAlerts()">
+  <select class="filter-select" id="filterSeverity" onchange="loadAlerts()">
+    <option value="">All Severities</option>
+    <option>CRITICAL</option><option>HIGH</option><option>MEDIUM</option><option>LOW</option><option>INFO</option>
+  </select>
+  <select class="filter-select" id="filterCategory" onchange="loadAlerts()">
+    <option value="">All Categories</option>
+    <option>brute_force</option><option>phishing</option><option>malware</option><option>ransomware</option>
+    <option>data_exfil</option><option>recon</option><option>lateral_movement</option><option>dos</option><option>web_attack</option><option>unknown</option>
+  </select>
+  <select class="filter-select" id="filterStatus" onchange="loadAlerts()">
+    <option value="">All Statuses</option>
+    <option>open</option><option>acknowledged</option><option>escalated</option><option>dismissed</option><option>closed</option>
+  </select>
+  <button class="btn btn-ghost btn-sm" onclick="loadAlerts()">↻ Refresh</button>
+  <button class="btn btn-primary btn-sm" onclick="bulkAcknowledge()">✓ Bulk Acknowledge</button>
+  <span style="margin-left:auto;font-size:0.75rem;color:var(--text-muted)" id="alertCount">Loading...</span>
+</div>
+
+<div class="card">
+  <div class="table-wrapper">
+    <table id="alertsTable">
+      <thead>
+        <tr>
+          <th><input type="checkbox" id="selectAll" onchange="toggleAll(this)"></th>
+          <th>ID</th><th>Severity</th><th>Category</th><th>Source IP</th>
+          <th>Summary</th><th>Status</th><th>Time</th><th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="alertsBody">
+        <tr><td colspan="9" style="text-align:center;padding:2rem;color:var(--text-muted)">Loading...</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div style="display:flex;align-items:center;justify-content:space-between;margin-top:1rem;padding-top:0.8rem;border-top:1px solid var(--border)">
+    <button class="btn btn-ghost btn-sm" id="prevBtn" onclick="changePage(-1)">← Prev</button>
+    <span id="pageInfo" style="color:var(--text-muted);font-size:0.78rem"></span>
+    <button class="btn btn-ghost btn-sm" id="nextBtn" onclick="changePage(1)">Next →</button>
+  </div>
+</div>
+
+<!-- Detail Modal -->
+<div class="modal-overlay" id="detailModal">
+  <div class="modal" style="max-width:700px">
+    <div class="modal-header">
+      <span class="modal-title">Alert Detail</span>
+      <button class="modal-close" onclick="closeModal('detailModal')">✕</button>
+    </div>
+    <div id="modalBody"></div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let currentPage = 1;
+const perPage = 25;
+
+async function loadAlerts() {
+  const severity = document.getElementById('filterSeverity').value;
+  const category = document.getElementById('filterCategory').value;
+  const status = document.getElementById('filterStatus').value;
+  const params = new URLSearchParams({ page: currentPage, per_page: perPage });
+  if (severity) params.set('severity', severity);
+  if (category) params.set('category', category);
+  if (status) params.set('status', status);
+
+  const data = await fetch(`/api/alerts?${params}`).then(r => r.json());
+  const tbody = document.getElementById('alertsBody');
+  document.getElementById('alertCount').textContent = `${data.total} total`;
+
+  if (!data.alerts.length) {
+    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;padding:2rem;color:var(--text-muted)">No alerts found</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = data.alerts.map(a => `
+    <tr>
+      <td><input type="checkbox" class="row-check" value="${a.id}"></td>
+      <td class="mono" style="color:var(--text-muted)">#${a.id}</td>
+      <td><span class="badge badge-${a.severity}">${a.severity}</span></td>
+      <td><span class="tag">${a.category}</span></td>
+      <td class="mono">${a.source_ip || '—'}</td>
+      <td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${a.raw_text}">${a.raw_text.slice(0,80)}...</td>
+      <td><span class="status-${a.status}">${a.status}</span></td>
+      <td class="mono" style="font-size:0.7rem;color:var(--text-muted)">${new Date(a.timestamp).toLocaleString()}</td>
+      <td>
+        <div style="display:flex;gap:0.3rem">
+          <button class="btn btn-ghost btn-sm" onclick="showDetail(${a.id})">👁</button>
+          <button class="btn btn-ghost btn-sm" onclick="updateStatus(${a.id},'acknowledged')" title="Acknowledge">✓</button>
+          <button class="btn btn-ghost btn-sm" onclick="updateStatus(${a.id},'dismissed')" title="Dismiss">✕</button>
+        </div>
+      </td>
+    </tr>`).join('');
+
+  document.getElementById('pageInfo').textContent = `Page ${data.page} of ${data.pages}`;
+  document.getElementById('prevBtn').disabled = data.page <= 1;
+  document.getElementById('nextBtn').disabled = data.page >= data.pages;
+}
+
+function changePage(dir) { currentPage = Math.max(1, currentPage + dir); loadAlerts(); }
+function toggleAll(cb) { document.querySelectorAll('.row-check').forEach(c => c.checked = cb.checked); }
+
+async function updateStatus(id, status) {
+  await fetch(`/api/alerts/${id}/status`, { method:'PATCH', headers:{'Content-Type':'application/json'}, body: JSON.stringify({status}) });
+  showToast(`Alert #${id} → ${status}`);
+  loadAlerts();
+}
+
+async function bulkAcknowledge() {
+  const ids = [...document.querySelectorAll('.row-check:checked')].map(c => +c.value);
+  if (!ids.length) return showToast('Select alerts first', 'error');
+  await fetch('/api/alerts/bulk-status', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ids, status:'acknowledged'}) });
+  showToast(`${ids.length} alerts acknowledged`);
+  loadAlerts();
+}
+
+async function showDetail(id) {
+  const resp = await fetch(`/api/alerts?per_page=1&page=1`).then(r => r.json());
+  // Re-fetch specific alert from list
+  const allData = await fetch(`/api/alerts?per_page=1000`).then(r => r.json());
+  const a = allData.alerts.find(x => x.id === id);
+  if (!a) return;
+
+  document.getElementById('modalBody').innerHTML = `
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.8rem;margin-bottom:1rem">
+      <div><span style="color:var(--text-muted);font-size:0.72rem">SEVERITY</span><br><span class="badge badge-${a.severity}">${a.severity} (${a.severity_score})</span></div>
+      <div><span style="color:var(--text-muted);font-size:0.72rem">CATEGORY</span><br><span class="tag">${a.category}</span></div>
+      <div><span style="color:var(--text-muted);font-size:0.72rem">SOURCE IP</span><br><code>${a.source_ip || '—'}</code></div>
+      <div><span style="color:var(--text-muted);font-size:0.72rem">DESTINATION</span><br><code>${a.destination_ip || '—'}</code></div>
+      <div><span style="color:var(--text-muted);font-size:0.72rem">NLP CONFIDENCE</span><br>${(a.nlp_confidence * 100).toFixed(1)}%</div>
+      <div><span style="color:var(--text-muted);font-size:0.72rem">STATUS</span><br><span class="status-${a.status}">${a.status}</span></div>
+    </div>
+    <div style="margin-bottom:0.8rem">
+      <div style="color:var(--text-muted);font-size:0.72rem;margin-bottom:0.3rem">RAW ALERT</div>
+      <div style="background:rgba(0,0,0,0.3);border:1px solid var(--border);border-radius:8px;padding:0.8rem;font-size:0.8rem;line-height:1.6">${a.raw_text}</div>
+    </div>
+    ${a.ioc_values.length ? `<div><div style="color:var(--text-muted);font-size:0.72rem;margin-bottom:0.3rem">IOCs</div>${a.ioc_values.map(ioc => `<code style="margin:2px;display:inline-block">${ioc}</code>`).join('')}</div>` : ''}
+    <div style="display:flex;gap:0.5rem;margin-top:1rem">
+      <button class="btn btn-primary btn-sm" onclick="enrichIoc('${a.source_ip || ''}', this)">🔍 Enrich IP</button>
+      <button class="btn btn-ghost btn-sm" onclick="updateStatus(${a.id},'acknowledged');closeModal('detailModal')">✓ Acknowledge</button>
+      <button class="btn btn-ghost btn-sm" onclick="updateStatus(${a.id},'dismissed');closeModal('detailModal')">✕ Dismiss</button>
+    </div>
+    <div id="enrichResult" style="margin-top:0.8rem"></div>`;
+
+  document.getElementById('detailModal').classList.add('open');
+}
+
+async function enrichIoc(ip, btn) {
+  if (!ip) return showToast('No source IP', 'error');
+  btn.textContent = '⏳ Enriching...'; btn.disabled = true;
+  const data = await fetch('/api/intel/lookup', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ioc_value: ip, ioc_type: 'ip'})
+  }).then(r => r.json());
+  const i = data.intel || {};
+  document.getElementById('enrichResult').innerHTML = `
+    <div style="background:rgba(0,212,255,0.05);border:1px solid var(--border-glow);border-radius:8px;padding:0.8rem;font-size:0.78rem">
+      <strong>Intel for ${ip}</strong><br>
+      Score: <b>${i.composite_score}/100</b> | AbuseIPDB: ${i.abuse_score}% | VT: ${i.vt_detections}/${i.vt_total} | OTX: ${i.otx_pulses} pulses | ${i.country || ''} / ${i.isp || ''}
+    </div>`;
+  btn.textContent = '✓ Enriched'; btn.disabled = false;
+}
+
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+document.getElementById('detailModal').addEventListener('click', e => { if (e.target === e.currentTarget) closeModal('detailModal'); });
+
+socket.on('new_alert', () => loadAlerts());
+socket.on('alert_updated', () => loadAlerts());
+
+loadAlerts();
+</script>
+{% endblock %}

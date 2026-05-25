@@ -1,0 +1,175 @@
+{% extends "base.html" %}
+{% block title %}Vuln Scanner{% endblock %}
+{% block page_title %}Web Vulnerability Scanner{% endblock %}
+{% block breadcrumb %}Scanner{% endblock %}
+
+{% block content %}
+<div style="display:grid;grid-template-columns:1fr 1.6fr;gap:1rem;margin-bottom:1rem">
+  <!-- Scan Form -->
+  <div class="card">
+    <div class="card-header"><span class="card-title">🎯 New Scan</span></div>
+    <div class="form-group">
+      <label class="form-label">Target URL</label>
+      <input class="form-control" id="targetUrl" placeholder="https://target.example.com" onkeydown="if(event.key==='Enter')triggerScan()">
+    </div>
+    <button class="btn btn-primary" style="width:100%;justify-content:center" onclick="triggerScan()" id="scanBtn">
+      🔍 Start Scan
+    </button>
+    <div style="margin-top:1rem;padding:0.8rem;background:rgba(0,0,0,0.2);border-radius:8px">
+      <div style="font-size:0.72rem;font-weight:600;color:var(--text-muted);margin-bottom:0.5rem">CHECKS PERFORMED</div>
+      <div style="font-size:0.75rem;color:var(--text-secondary);display:flex;flex-direction:column;gap:0.2rem">
+        <div>🔒 Security Headers (7 headers)</div>
+        <div>🍪 Insecure Cookies</div>
+        <div>💉 SQL Error Disclosure</div>
+        <div>📁 Sensitive Path Exposure</div>
+        <div>⚡ Reflected XSS</div>
+        <div>↗️ Open Redirect</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Current Scan Result -->
+  <div class="card" id="scanResultCard">
+    <div class="card-header"><span class="card-title">📊 Scan Results</span></div>
+    <div id="scanResultBody" style="color:var(--text-muted);text-align:center;padding:2rem">
+      Start a scan to see results here
+    </div>
+  </div>
+</div>
+
+<!-- Scan History -->
+<div class="card">
+  <div class="card-header">
+    <span class="card-title">📋 Scan History</span>
+    <button class="btn btn-ghost btn-sm" onclick="loadHistory()">↻ Refresh</button>
+  </div>
+  <div class="table-wrapper">
+    <table>
+      <thead>
+        <tr><th>ID</th><th>Target URL</th><th>Status</th><th>Risk</th><th>Critical</th><th>High</th><th>Medium</th><th>Duration</th><th>Scanned At</th><th>Actions</th></tr>
+      </thead>
+      <tbody id="historyBody">
+        <tr><td colspan="10" style="text-align:center;padding:2rem;color:var(--text-muted)">Loading...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let activeScanId = null;
+
+async function triggerScan() {
+  const url = document.getElementById('targetUrl').value.trim();
+  if (!url) return showToast('Enter a target URL', 'error');
+
+  const btn = document.getElementById('scanBtn');
+  btn.textContent = '⏳ Scanning...'; btn.disabled = true;
+
+  const data = await fetch('/api/scanner/scan', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ target_url: url })
+  }).then(r => r.json());
+
+  activeScanId = data.scan_id;
+  document.getElementById('scanResultBody').innerHTML = `
+    <div style="text-align:center;padding:1rem">
+      <div class="pulse-dot" style="margin:0 auto 0.5rem;width:16px;height:16px"></div>
+      <div style="color:var(--text-primary)">Scanning <code>${url}</code>...</div>
+      <div style="color:var(--text-muted);font-size:0.78rem;margin-top:0.3rem">Waiting for results via WebSocket</div>
+    </div>`;
+}
+
+socket.on('scan_update', (data) => {
+  if (data.scan_id !== activeScanId) return;
+  if (data.status === 'completed' && data.result) {
+    renderScanResult(data.result);
+    document.getElementById('scanBtn').textContent = '🔍 Start Scan';
+    document.getElementById('scanBtn').disabled = false;
+    loadHistory();
+  }
+});
+
+function renderScanResult(scan) {
+  const riskColor = { CRITICAL:'#ef4444', HIGH:'#f59e0b', MEDIUM:'#6366f1', LOW:'#10b981', INFO:'#475569' };
+  const findings = scan.findings || [];
+
+  document.getElementById('scanResultBody').innerHTML = `
+    <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:0.6rem;margin-bottom:1rem">
+      ${[['CRITICAL',scan.critical_count,'#ef4444'],['HIGH',scan.high_count,'#f59e0b'],['MEDIUM',scan.medium_count,'#6366f1'],['LOW',scan.low_count,'#10b981'],['INFO',scan.info_count,'#475569']].map(([s,c,col])=>
+        `<div style="background:rgba(0,0,0,0.2);border-radius:8px;padding:0.6rem;text-align:center;border-top:2px solid ${col}">
+          <div style="font-size:1.4rem;font-weight:700;color:${col}">${c}</div>
+          <div style="font-size:0.65rem;color:var(--text-muted)">${s}</div>
+        </div>`).join('')}
+    </div>
+    <div style="margin-bottom:0.8rem;display:flex;align-items:center;gap:0.5rem">
+      <span style="font-size:0.78rem;color:var(--text-muted)">Overall Risk:</span>
+      <span class="badge badge-${scan.overall_risk}">${scan.overall_risk}</span>
+      <span style="font-size:0.72rem;color:var(--text-muted);margin-left:auto">⏱ ${scan.scan_duration_seconds}s</span>
+    </div>
+    <div id="findingsList">
+      ${findings.map((f,i) => `
+        <div class="finding-card">
+          <div class="finding-header" onclick="toggleFinding(${i})">
+            <span class="badge badge-${f.severity}">${f.severity}</span>
+            <span style="font-size:0.82rem;font-weight:500">${f.title}</span>
+            <span style="margin-left:auto;color:var(--text-muted);font-size:0.75rem">▼</span>
+          </div>
+          <div class="finding-body" id="finding-${i}">
+            <p style="font-size:0.8rem;color:var(--text-secondary);margin-bottom:0.5rem">${f.description}</p>
+            <div style="margin-bottom:0.4rem"><strong style="font-size:0.72rem;color:var(--text-muted)">EVIDENCE</strong><br><code>${f.evidence}</code></div>
+            <div><strong style="font-size:0.72rem;color:var(--text-muted)">REMEDIATION</strong><br><span style="font-size:0.78rem;color:#10b981">${f.remediation}</span></div>
+          </div>
+        </div>`).join('') || '<div style="color:var(--text-muted);text-align:center;padding:1rem">No vulnerabilities found ✅</div>'}
+    </div>
+    ${findings.length ? `<button class="btn btn-danger btn-sm" style="margin-top:0.8rem;width:100%" onclick="pushToSoc(${scan.id})">🚨 Push Findings to SOC Dashboard</button>` : ''}`;
+}
+
+function toggleFinding(i) {
+  const body = document.getElementById(`finding-${i}`);
+  body.classList.toggle('open');
+}
+
+async function pushToSoc(scanId) {
+  const data = await fetch(`/api/scanner/results/${scanId}/push-to-soc`, { method: 'POST' }).then(r => r.json());
+  if (data.error) return showToast(data.error, 'error');
+  showToast(`${data.alerts_created} alerts pushed to SOC`);
+}
+
+async function loadHistory() {
+  const data = await fetch('/api/scanner/results?per_page=20').then(r => r.json());
+  const tbody = document.getElementById('historyBody');
+  if (!data.scans.length) {
+    tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;padding:2rem;color:var(--text-muted)">No scans yet</td></tr>';
+    return;
+  }
+  tbody.innerHTML = data.scans.map(s => `
+    <tr>
+      <td class="mono" style="color:var(--text-muted)">#${s.id}</td>
+      <td class="mono" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${s.target_url}</td>
+      <td><span class="status-${s.status}">${s.status}</span></td>
+      <td><span class="badge badge-${s.overall_risk}">${s.overall_risk}</span></td>
+      <td style="color:#ef4444;text-align:center">${s.critical_count}</td>
+      <td style="color:#f59e0b;text-align:center">${s.high_count}</td>
+      <td style="color:#6366f1;text-align:center">${s.medium_count}</td>
+      <td class="mono" style="font-size:0.72rem">${s.scan_duration_seconds}s</td>
+      <td class="mono" style="font-size:0.7rem;color:var(--text-muted)">${new Date(s.scanned_at).toLocaleString()}</td>
+      <td>
+        <div style="display:flex;gap:0.3rem">
+          ${s.status==='completed' ? `<button class="btn btn-ghost btn-sm" onclick="viewHistoryScan(${s.id})">👁</button>` : ''}
+          ${!s.pushed_to_soc && s.status==='completed' ? `<button class="btn btn-primary btn-sm" onclick="pushToSoc(${s.id})">🚨</button>` : ''}
+        </div>
+      </td>
+    </tr>`).join('');
+}
+
+async function viewHistoryScan(id) {
+  const data = await fetch(`/api/scanner/results/${id}`).then(r => r.json());
+  activeScanId = id;
+  renderScanResult(data);
+}
+
+loadHistory();
+</script>
+{% endblock %}
